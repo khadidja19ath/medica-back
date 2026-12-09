@@ -48,6 +48,21 @@ async function protect(req, res, next) {
   return res.status(401).json({ success: false, message: "Jeton invalide ou expiré" });
 }
 
+// Middleware "optionalAuth" : identifie l'utilisateur SI un JWT valide est fourni, sinon continue en invité.
+async function optionalAuth(req, _res, next) {
+  const token = extractToken(req);
+  if (token) {
+    try {
+      const payload = jwt.verify(token, process.env.JWT_SECRET);
+      const user = await User.findById(payload.id);
+      if (user) req.user = { id: user._id.toString(), email: user.email, role: user.role, provider: "jwt" };
+    } catch {
+      // jeton invalide ou expiré : la demande est traitée comme celle d'un invité
+    }
+  }
+  next();
+}
+
 // Middleware "adminOnly" : à placer APRÈS protect.
 // Désactivable avec REQUIRE_ADMIN=false (comportement strict de l'énoncé : JWT suffit).
 function adminOnly(req, res, next) {
@@ -59,4 +74,4 @@ function adminOnly(req, res, next) {
   next();
 }
 
-module.exports = { protect, adminOnly };
+module.exports = { protect, adminOnly, optionalAuth };

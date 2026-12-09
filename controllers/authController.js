@@ -65,4 +65,4 @@ async function me(req, res) {
   res.status(200).json({ success: true, user: req.user });
 }
 
-module.exports = { register, login, me };
+module.exports = { register, login, me, signToken };

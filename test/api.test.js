@@ -191,6 +191,95 @@ async function main() {
   });
   global.fetch = realFetch;
 
+  console.log("\nDemandes de devis / contact");
+  let quoteProductId, quoteId;
+  await check("devis invité (sans token) => 201, prix relus en base", async () => {
+    const p = await call("POST", "/api/products", { body: { ...sample, name: "Produit devis", price: 2000 }, token: adminToken });
+    quoteProductId = p.data.product._id;
+    const r = await call("POST", "/api/quotes", {
+      body: { type: "devis", name: "Invité", email: "invite@test.dz", message: "Je souhaite 3 unités livrées à Alger", items: [{ productId: quoteProductId, quantity: 3 }], total: 1 },
+    });
+    assert.equal(r.status, 201);
+    assert.equal(r.data.quote.total, 6000);
+    assert.equal(r.data.quote.user, null);
+    quoteId = r.data.quote._id;
+  });
+  await check("devis avec token utilisateur => lié à l'utilisateur", async () => {
+    const r = await call("POST", "/api/quotes", {
+      token: userToken,
+      body: { type: "devis", name: "Sara", email: "sara@test.dz", message: "Devis pour mon cabinet", items: [{ productId: quoteProductId, quantity: 1 }] },
+    });
+    assert.equal(r.status, 201);
+    assert.ok(r.data.quote.user);
+  });
+  await check("devis sans message / sans produit / e-mail invalide => 400", async () => {
+    const base = { name: "Invité", email: "invite@test.dz", message: "Bonjour, un devis svp", items: [{ productId: quoteProductId, quantity: 1 }] };
+    assert.equal((await call("POST", "/api/quotes", { body: { ...base, message: "" } })).status, 400);
+    assert.equal((await call("POST", "/api/quotes", { body: { ...base, items: [] } })).status, 400);
+    assert.equal((await call("POST", "/api/quotes", { body: { ...base, email: "pas-un-email" } })).status, 400);
+  });
+  await check("message de contact (type contact, sans produit) => 201", async () => {
+    const r = await call("POST", "/api/quotes", { body: { type: "contact", name: "Invité", email: "invite@test.dz", subject: "Question", message: "Avez-vous un autre modèle ?" } });
+    assert.equal(r.status, 201);
+    assert.equal(r.data.quote.items.length, 0);
+  });
+  await check("GET /api/quotes : admin 200, utilisateur 403, sans token 401", async () => {
+    const admin = await call("GET", "/api/quotes", { token: adminToken });
+    assert.equal(admin.status, 200);
+    assert.equal(admin.data.count, 3);
+    assert.equal((await call("GET", "/api/quotes", { token: userToken })).status, 403);
+    assert.equal((await call("GET", "/api/quotes")).status, 401);
+  });
+  await check("PATCH statut => 200, statut invalide => 400, DELETE => 200 puis 404", async () => {
+    assert.equal((await call("PATCH", `/api/quotes/${quoteId}`, { token: adminToken, body: { status: "traite" } })).data.quote.status, "traite");
+    assert.equal((await call("PATCH", `/api/quotes/${quoteId}`, { token: adminToken, body: { status: "xxx" } })).status, 400);
+    assert.equal((await call("DELETE", `/api/quotes/${quoteId}`, { token: adminToken })).status, 200);
+    assert.equal((await call("DELETE", `/api/quotes/${quoteId}`, { token: adminToken })).status, 404);
+  });
+
+  console.log("\nConnexion Google mobile (flux appareil, réponses Google simulées)");
+  const fetchBeforeDevice = global.fetch;
+  process.env.GOOGLE_DEVICE_CLIENT_ID = "dev-client";
+  process.env.GOOGLE_DEVICE_CLIENT_SECRET = "dev-secret";
+  let deviceMode = "pending";
+  global.fetch = (url, opts) => {
+    const u = String(url);
+    if (u.includes("/device/code")) return Promise.resolve({ status: 200, json: async () => ({ device_code: "device-code-123456", user_code: "ABCD-EFGH", verification_url: "https://www.google.com/device", expires_in: 1800, interval: 5 }) });
+    if (u === "https://oauth2.googleapis.com/token") {
+      return Promise.resolve({ status: 200, json: async () => (deviceMode === "pending" ? { error: "authorization_pending" } : { id_token: "id.token.jwt" }) });
+    }
+    if (u.startsWith("https://oauth2.googleapis.com/tokeninfo")) return Promise.resolve({ ok: true, json: async () => ({ aud: "dev-client", email: "nouveau.google@gmail.com", email_verified: "true", name: "Nouveau Google" }) });
+    return fetchBeforeDevice(url, opts);
+  };
+  await check("device/start => 200 avec code utilisateur", async () => {
+    const r = await call("POST", "/api/auth/google/device/start");
+    assert.equal(r.status, 200);
+    assert.equal(r.data.userCode, "ABCD-EFGH");
+    assert.equal(r.data.deviceCode, "device-code-123456");
+  });
+  await check("device/poll sans code => 400 ; en attente => 202 pending", async () => {
+    assert.equal((await call("POST", "/api/auth/google/device/poll", { body: {} })).status, 400);
+    const r = await call("POST", "/api/auth/google/device/poll", { body: { deviceCode: "device-code-123456" } });
+    assert.equal(r.status, 202);
+    assert.equal(r.data.pending, true);
+  });
+  await check("device/poll validé => JWT + compte créé (rôle user), puis /me fonctionne", async () => {
+    deviceMode = "ok";
+    const r = await call("POST", "/api/auth/google/device/poll", { body: { deviceCode: "device-code-123456" } });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.user.email, "nouveau.google@gmail.com");
+    assert.equal(r.data.user.role, "user");
+    const me = await call("GET", "/api/auth/me", { token: r.data.token });
+    assert.equal(me.data.user.email, "nouveau.google@gmail.com");
+  });
+  await check("2e connexion Google du même e-mail => pas de doublon", async () => {
+    await call("POST", "/api/auth/google/device/poll", { body: { deviceCode: "device-code-123456" } });
+    assert.equal(await User.countDocuments({ email: "nouveau.google@gmail.com" }), 1);
+  });
+  global.fetch = fetchBeforeDevice;
+  delete process.env.GOOGLE_DEVICE_CLIENT_ID;
+  delete process.env.GOOGLE_DEVICE_CLIENT_SECRET;
+
   console.log("\nRéglage REQUIRE_ADMIN=false (énoncé strict : JWT suffit)");
   await check("utilisateur simple peut créer un produit", async () => {
     process.env.REQUIRE_ADMIN = "false";

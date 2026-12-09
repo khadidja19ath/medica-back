@@ -10,9 +10,8 @@ async function start() {
   }
 
   await connectDB();
-  createApp().listen(PORT, "0.0.0.0", () => {
-  console.log(`API MediEquip démarrée sur le port ${PORT}`);
-});
+  // 0.0.0.0 : l'API est joignable depuis le téléphone / l'émulateur (même réseau Wi-Fi)
+  createApp().listen(PORT, "0.0.0.0", () => console.log(`API MediEquip démarrée sur http://localhost:${PORT}`));
 }
 
 start().catch((error) => {
